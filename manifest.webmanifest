@@ -1,0 +1,33 @@
+{
+  "name": "한방신고 · 블랙박스 안전신문고",
+  "short_name": "한방신고",
+  "description": "블랙박스 영상·사진 용량 확인과 장면 캡처, 안전신문고 신고 문구 자동 작성, 접수 이력 관리까지 한 화면에서 돕는 웹 도구",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F6F7F9",
+  "theme_color": "#0F1C33",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

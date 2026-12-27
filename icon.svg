@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="한방신고 아이콘">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1B3A"/>
+      <stop offset="1" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#BFDBFE"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <path d="M256 74 412 132v118c0 94-62 168-156 196-94-28-156-102-156-196V132L256 74Z" fill="url(#shield)"/>
+  <path d="M176 214h34l14-26h64l14 26h34a22 22 0 0 1 22 22v92a22 22 0 0 1-22 22H176a22 22 0 0 1-22-22v-92a22 22 0 0 1 22-22Z" fill="#1D4ED8"/>
+  <circle cx="256" cy="282" r="44" fill="#DBEAFE"/>
+  <circle cx="256" cy="282" r="24" fill="#1D4ED8"/>
+  <circle cx="256" cy="282" r="9" fill="#EFF6FF"/>
+</svg>
