@@ -632,6 +632,30 @@
     font-weight: 600;
   }
   .confirm-bar.show { display: flex; }
+  .auto-summary {
+    display: none;
+    background: var(--green-soft);
+    border-radius: 14px;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text);
+    flex-direction: column;
+    gap: 4px;
+  }
+  .auto-summary.show { display: flex; }
+  .auto-summary .as-title {
+    font-weight: 700;
+    color: var(--green);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .auto-summary .as-warn {
+    color: var(--quiet);
+    font-size: 12px;
+    margin-top: 2px;
+  }
   .hidden-file { display: none; }
 </style>
 </head>
@@ -736,8 +760,10 @@
               <button class="btn sm primary" type="button" id="captureBtn" style="display:none">
                 <svg class="glyph" aria-hidden="true"><use href="#glyph-camera"></use></svg>현재 장면 캡처
               </button>
+              <button class="btn sm" type="button" id="reAutoBtn" style="display:none">자동 세팅 다시</button>
               <label class="btn sm" for="mediaInput" style="cursor:pointer">파일 바꾸기</label>
             </div>
+            <div class="auto-summary" id="autoSummary" role="status" aria-live="polite"></div>
             <div class="shots" id="shotsWrap"></div>
           </div>
           <canvas id="captureCanvas" style="display:none"></canvas>
@@ -927,8 +953,10 @@
 
   let selectedViolation = VIOLATIONS[0];
   let currentObjectUrl = null;
+  let currentFile = null;
   let capturedShots = [];
   let toastTimer = null;
+  let autoRunToken = 0;
 
   const $ = (id) => document.getElementById(id);
 
@@ -1048,8 +1076,200 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
   }
 
+  function parseFilenameMeta(file) {
+    const name = file.name || '';
+    let dateStr = '';
+    let timeStr = '';
+    let dtSource = '';
+
+    const m1 = name.match(/(20\d{2})[-_.\s]?([01]\d)[-_.\s]?([0-3]\d)[T_\-\s.]?([0-2]\d)[:\-_.]?([0-5]\d)(?:[:\-_.]?([0-5]\d))?/);
+    if (m1) {
+      const yy = +m1[1], mm = +m1[2], dd = +m1[3], hh = +m1[4], mi = +m1[5];
+      if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31 && hh <= 23 && mi <= 59) {
+        dateStr = `${yy}-${pad(mm)}-${pad(dd)}`;
+        timeStr = `${pad(hh)}:${pad(mi)}`;
+        dtSource = '파일명 추출';
+      }
+    }
+    if (!dateStr && file.lastModified) {
+      const d = new Date(file.lastModified);
+      dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      dtSource = '파일 생성시각 기준';
+    }
+
+    let plate = '';
+    const mp = name.match(/(\d{2,3}\s?[가-힣]\s?\d{4})/);
+    if (mp) plate = mp[1].replace(/\s+/g, '');
+
+    const kwMap = [
+      { id: 'signal', keys: ['신호', 'signal', 'redlight'] },
+      { id: 'cutin', keys: ['끼어들기', 'cutin', '새치기'] },
+      { id: 'lane', keys: ['진로', '차선', '실선', 'lane'] },
+      { id: 'blinker', keys: ['깜빡', '방향지시', '신호불이행'] },
+      { id: 'reckless', keys: ['난폭', '보복', '위협', '급정거'] },
+      { id: 'shoulder', keys: ['갓길', '전용차로', '고속도로'] },
+      { id: 'moto', keys: ['이륜', '오토바이', '인도주행', '안전모', '헬멧'] },
+      { id: 'bus_local', keys: ['버스전용'] },
+      { id: 'plate', keys: ['번호판', '가림'] },
+      { id: 'light', keys: ['등화', '스텔스', '라이트', '반사'] },
+      { id: 'tuning', keys: ['튜닝', '소음', '머플러'] }
+    ];
+    let violation = null;
+    const lower = name.toLowerCase();
+    for (const row of kwMap) {
+      if (row.keys.some((k) => lower.includes(k))) {
+        violation = VIOLATIONS.find((v) => v.id === row.id) || null;
+        if (violation) break;
+      }
+    }
+
+    return { dateStr, timeStr, dtSource, plate, violation };
+  }
+
+  function renderAutoSummary(lines, warn) {
+    const box = $('autoSummary');
+    if (!lines.length) {
+      box.classList.remove('show');
+      box.innerHTML = '';
+      return;
+    }
+    box.innerHTML = '';
+    const title = document.createElement('div');
+    title.className = 'as-title';
+    title.innerHTML = '<svg class="glyph" style="width:16px;height:16px" aria-hidden="true"><use href="#glyph-check"></use></svg>자동 세팅 완료';
+    box.appendChild(title);
+    lines.forEach((txt) => {
+      const div = document.createElement('div');
+      div.textContent = txt;
+      box.appendChild(div);
+    });
+    if (warn) {
+      const w = document.createElement('div');
+      w.className = 'as-warn';
+      w.textContent = warn;
+      box.appendChild(w);
+    }
+    box.classList.add('show');
+  }
+
+  function seekAndCapture(videoEl, sec) {
+    return new Promise((resolve) => {
+      const onSeeked = () => {
+        videoEl.removeEventListener('seeked', onSeeked);
+        try {
+          const canvas = $('captureCanvas');
+          const vw = videoEl.videoWidth || 1280;
+          const vh = videoEl.videoHeight || 720;
+          const scale = Math.min(1, 1280 / vw);
+          canvas.width = Math.round(vw * scale);
+          canvas.height = Math.round(vh * scale);
+          canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+          const label = `${Math.floor(sec / 60)}:${pad(Math.floor(sec % 60))}`;
+          resolve({ dataUrl, label });
+        } catch (e) {
+          resolve(null);
+        }
+      };
+      videoEl.addEventListener('seeked', onSeeked, { once: true });
+      videoEl.currentTime = sec;
+    });
+  }
+
+  async function autoCaptureKeyFrames(videoEl, token, meta, file) {
+    const dur = videoEl.duration;
+    if (!dur || !isFinite(dur) || dur <= 0) return;
+
+    const points = dur < 3
+      ? [Math.max(0.1, dur * 0.5)]
+      : [dur * 0.15, dur * 0.5, dur * 0.82];
+
+    const autoShots = [];
+    for (const sec of points) {
+      if (token !== autoRunToken) return;
+      const shot = await seekAndCapture(videoEl, sec);
+      if (shot) autoShots.push(shot);
+    }
+    if (token !== autoRunToken) return;
+
+    try { videoEl.currentTime = 0; } catch (e) {}
+
+    if (autoShots.length) {
+      capturedShots = autoShots;
+      $('attachMemo').value = '블랙박스 영상 1건 + 번호판 캡처 사진';
+      renderShots();
+    }
+
+    const durStr = `${Math.floor(dur / 60)}:${pad(Math.floor(dur % 60))}`;
+    if (!$('detailInput').value.trim()) {
+      const plateTxt = $('plateInput').value.trim();
+      const head = plateTxt ? `차량번호 ${plateTxt} 차량의 ` : '해당 차량의 ';
+      $('detailInput').value = `블랙박스 영상(길이 약 ${durStr}) 확인 결과, ${head}${selectedViolation.label} 장면이 촬영되어 신고합니다. 주요 장면 ${autoShots.length}장을 함께 캡처해 첨부했습니다.`;
+    }
+    updatePreview();
+
+    const summary = [
+      `• 일시: ${meta.dateStr || '-'} ${meta.timeStr || ''} (${meta.dtSource || '기본값'})`,
+      `• 핵심 장면: ${autoShots.length}장 자동 캡처 완료 (${autoShots.map((s) => s.label).join(' · ')})`,
+      `• 첨부·유형: ${$('attachMemo').value} · ${selectedViolation.label}${meta.violation ? ' (파일명 감지)' : ''}`
+    ];
+    if (meta.plate) summary.push(`• 차량번호: ${meta.plate} (파일명 자동 입력)`);
+    renderAutoSummary(
+      summary,
+      meta.plate
+        ? '발생 위치와 캡처 사진 속 차량번호만 한 번 더 확인 후 복사·접수하세요.'
+        : '캡처 사진 속 차량번호와 발생 위치를 입력하면 바로 접수할 수 있어요.'
+    );
+    showToast(`자동 세팅 완료! 핵심 장면 ${autoShots.length}장을 캡처했어요.`);
+  }
+
+  function applyAutoSetupFromFile(file, isReRun) {
+    const token = ++autoRunToken;
+    const isVideo = file.type.startsWith('video/');
+    const meta = parseFilenameMeta(file);
+
+    if (meta.dateStr) $('dateInput').value = meta.dateStr;
+    if (meta.timeStr) $('timeInput').value = meta.timeStr;
+    if (meta.plate) $('plateInput').value = meta.plate;
+    if (meta.violation) {
+      selectedViolation = meta.violation;
+      renderChips();
+      $('agencyBadge').textContent = meta.violation.agency;
+      $('agencyBadge').className = 'badge ' + (meta.violation.group === 'police' ? 'blue' : 'amber');
+    }
+
+    if (isVideo) {
+      $('attachMemo').value = '블랙박스 영상 1건';
+      renderAutoSummary(['• 영상 길이와 핵심 장면(3장)을 자동으로 분석·캡처하고 있어요...'], '');
+      const vEl = $('videoEl');
+      const runCapture = () => autoCaptureKeyFrames(vEl, token, meta, file);
+      if (vEl.readyState >= 1 && vEl.duration > 0) {
+        runCapture();
+      } else {
+        vEl.addEventListener('loadedmetadata', runCapture, { once: true });
+      }
+    } else {
+      $('attachMemo').value = '사진 2매 이상 (위반 장면·번호판)';
+      const summary = [
+        `• 일시: ${meta.dateStr || '-'} ${meta.timeStr || ''} (${meta.dtSource || '기본값'})`,
+        `• 첨부·유형: 사진 첨부 · ${selectedViolation.label}${meta.violation ? ' (파일명 감지)' : ''}`
+      ];
+      if (meta.plate) summary.push(`• 차량번호: ${meta.plate} (파일명 자동 입력)`);
+      renderAutoSummary(
+        summary,
+        meta.plate
+          ? '발생 위치만 확인하면 바로 복사·접수할 수 있어요.'
+          : '사진 속 차량번호와 발생 위치를 입력해 주세요.'
+      );
+      showToast(isReRun ? '사진 정보로 다시 세팅했어요.' : '일시와 신고 문구를 자동 세팅했어요.');
+    }
+    updatePreview();
+  }
+
   function handleMediaFile(file) {
     if (!file) return;
+    currentFile = file;
     if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
     currentObjectUrl = URL.createObjectURL(file);
     capturedShots = [];
@@ -1070,18 +1290,23 @@
     const vEl = $('videoEl');
     const iEl = $('imgEl');
     const cBtn = $('captureBtn');
+    const rBtn = $('reAutoBtn');
     if (isVideo) {
       iEl.style.display = 'none';
       vEl.style.display = 'block';
       cBtn.style.display = 'inline-flex';
+      rBtn.style.display = 'inline-flex';
       vEl.src = currentObjectUrl;
       vEl.load();
     } else {
       vEl.style.display = 'none';
       cBtn.style.display = 'none';
+      rBtn.style.display = 'inline-flex';
       iEl.style.display = 'block';
       iEl.src = currentObjectUrl;
     }
+
+    applyAutoSetupFromFile(file, false);
   }
 
   function renderShots() {
@@ -1271,6 +1496,10 @@
 
   $('mediaInput').addEventListener('change', (e) => {
     if (e.target.files && e.target.files[0]) handleMediaFile(e.target.files[0]);
+  });
+
+  $('reAutoBtn').addEventListener('click', () => {
+    if (currentFile) applyAutoSetupFromFile(currentFile, true);
   });
 
   $('captureBtn').addEventListener('click', () => {
