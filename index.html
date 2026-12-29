@@ -692,7 +692,7 @@
           <circle cx="24" cy="25" r="2.3" fill="#DBEAFE"/>
         </svg>
         <div>
-          <h1>한방신고</h1>
+          <h1>한방신고 <span style="font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgb(255 255 255 / .18);vertical-align:middle;">v2 자동세팅</span></h1>
           <p>블랙박스 영상 정리부터 안전신문고 신고 문구 작성·접수 이력까지</p>
         </div>
       </div>
@@ -742,15 +742,15 @@
             <span class="badge neutral" id="sizeBadge">영상 130MB 이하</span>
           </div>
 
-          <input id="mediaInput" class="hidden-file" type="file" accept="video/*,image/*">
+          <input id="mediaInput" class="hidden-file" type="file" accept="video/*,image/*,.mp4,.mov,.avi,.mkv,.3gp,.webm,.m4v,.jpg,.jpeg,.png,.heic">
           <label class="drop" for="mediaInput" id="dropZone">
             <svg class="glyph" style="width:24px;height:24px;color:var(--quiet)" aria-hidden="true"><use href="#glyph-upload"></use></svg>
             <div class="title">영상 또는 사진 선택하기</div>
-            <div class="sub">MP4 · MOV · JPG 등 지원 · 안전신문고 기준 영상 130MB / 사진 30MB 이하</div>
+            <div class="sub">MP4 · MOV · AVI · JPG 등 지원 · 올리면 일시·장면 3장·문구 자동 세팅</div>
           </label>
 
           <div class="video-box" id="mediaBox">
-            <video id="videoEl" controls playsinline style="display:none"></video>
+            <video id="videoEl" controls playsinline muted preload="auto" style="display:none"></video>
             <img id="imgEl" class="preview-img" alt="선택한 사진" style="display:none">
             <div class="file-meta">
               <span id="fileName">-</span>
@@ -1153,47 +1153,70 @@
     box.classList.add('show');
   }
 
+  function isVideoFile(file) {
+    if (!file) return false;
+    if (file.type && file.type.startsWith('video/')) return true;
+    const ext = (file.name || '').toLowerCase();
+    return /\.(mp4|mov|avi|mkv|3gp|webm|m4v|wmv|ts|mts)$/.test(ext);
+  }
+
   function seekAndCapture(videoEl, sec) {
     return new Promise((resolve) => {
-      const onSeeked = () => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         videoEl.removeEventListener('seeked', onSeeked);
+        resolve(val);
+      };
+      const onSeeked = () => {
         try {
+          if (!videoEl.videoWidth || !videoEl.videoHeight) {
+            done(null);
+            return;
+          }
           const canvas = $('captureCanvas');
-          const vw = videoEl.videoWidth || 1280;
-          const vh = videoEl.videoHeight || 720;
+          const vw = videoEl.videoWidth;
+          const vh = videoEl.videoHeight;
           const scale = Math.min(1, 1280 / vw);
           canvas.width = Math.round(vw * scale);
           canvas.height = Math.round(vh * scale);
           canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
           const label = `${Math.floor(sec / 60)}:${pad(Math.floor(sec % 60))}`;
-          resolve({ dataUrl, label });
+          done({ dataUrl, label });
         } catch (e) {
-          resolve(null);
+          done(null);
         }
       };
+      const timer = setTimeout(() => onSeeked(), 2500);
       videoEl.addEventListener('seeked', onSeeked, { once: true });
-      videoEl.currentTime = sec;
+      try {
+        videoEl.currentTime = sec;
+      } catch (e) {
+        done(null);
+      }
     });
   }
 
   async function autoCaptureKeyFrames(videoEl, token, meta, file) {
     const dur = videoEl.duration;
-    if (!dur || !isFinite(dur) || dur <= 0) return;
+    let autoShots = [];
 
-    const points = dur < 3
-      ? [Math.max(0.1, dur * 0.5)]
-      : [dur * 0.15, dur * 0.5, dur * 0.82];
+    if (dur && isFinite(dur) && dur > 0) {
+      const points = dur < 3
+        ? [Math.max(0.1, dur * 0.5)]
+        : [dur * 0.15, dur * 0.5, dur * 0.82];
 
-    const autoShots = [];
-    for (const sec of points) {
+      for (const sec of points) {
+        if (token !== autoRunToken) return;
+        const shot = await seekAndCapture(videoEl, sec);
+        if (shot) autoShots.push(shot);
+      }
       if (token !== autoRunToken) return;
-      const shot = await seekAndCapture(videoEl, sec);
-      if (shot) autoShots.push(shot);
+      try { videoEl.currentTime = 0; } catch (e) {}
     }
-    if (token !== autoRunToken) return;
-
-    try { videoEl.currentTime = 0; } catch (e) {}
 
     if (autoShots.length) {
       capturedShots = autoShots;
@@ -1201,17 +1224,24 @@
       renderShots();
     }
 
-    const durStr = `${Math.floor(dur / 60)}:${pad(Math.floor(dur % 60))}`;
-    if (!$('detailInput').value.trim()) {
+    const durStr = (dur && isFinite(dur) && dur > 0)
+      ? `${Math.floor(dur / 60)}:${pad(Math.floor(dur % 60))}`
+      : '';
+    const curDetail = $('detailInput').value.trim();
+    if (!curDetail || curDetail.startsWith('블랙박스 영상(') || curDetail.startsWith('블랙박스 영상 확인')) {
       const plateTxt = $('plateInput').value.trim();
       const head = plateTxt ? `차량번호 ${plateTxt} 차량의 ` : '해당 차량의 ';
-      $('detailInput').value = `블랙박스 영상(길이 약 ${durStr}) 확인 결과, ${head}${selectedViolation.label} 장면이 촬영되어 신고합니다. 주요 장면 ${autoShots.length}장을 함께 캡처해 첨부했습니다.`;
+      const lenPart = durStr ? `(길이 약 ${durStr}) ` : '';
+      const shotPart = autoShots.length ? ` 주요 장면 ${autoShots.length}장을 함께 캡처해 첨부했습니다.` : '';
+      $('detailInput').value = `블랙박스 영상${lenPart} 확인 결과, ${head}${selectedViolation.label} 장면이 촬영되어 신고합니다.${shotPart}`;
     }
     updatePreview();
 
     const summary = [
       `• 일시: ${meta.dateStr || '-'} ${meta.timeStr || ''} (${meta.dtSource || '기본값'})`,
-      `• 핵심 장면: ${autoShots.length}장 자동 캡처 완료 (${autoShots.map((s) => s.label).join(' · ')})`,
+      autoShots.length
+        ? `• 핵심 장면: ${autoShots.length}장 자동 캡처 완료 (${autoShots.map((s) => s.label).join(' · ')})`
+        : '• 핵심 장면: 자동 캡처가 막혔거나 영상 코덱 미지원입니다. 재생 후 [현재 장면 캡처]를 눌러 주세요.',
       `• 첨부·유형: ${$('attachMemo').value} · ${selectedViolation.label}${meta.violation ? ' (파일명 감지)' : ''}`
     ];
     if (meta.plate) summary.push(`• 차량번호: ${meta.plate} (파일명 자동 입력)`);
@@ -1219,14 +1249,16 @@
       summary,
       meta.plate
         ? '발생 위치와 캡처 사진 속 차량번호만 한 번 더 확인 후 복사·접수하세요.'
-        : '캡처 사진 속 차량번호와 발생 위치를 입력하면 바로 접수할 수 있어요.'
+        : '※ 영상 화면 속 번호판·위반 유형 AI 자동인식은 별도 서버 연결이 필요합니다. 번호판·위치만 입력하면 문구가 완성돼요.'
     );
-    showToast(`자동 세팅 완료! 핵심 장면 ${autoShots.length}장을 캡처했어요.`);
+    showToast(autoShots.length
+      ? `자동 세팅 완료! 핵심 장면 ${autoShots.length}장을 캡처했어요.`
+      : '일시·신고 문구 초안을 자동 세팅했어요.');
   }
 
   function applyAutoSetupFromFile(file, isReRun) {
     const token = ++autoRunToken;
-    const isVideo = file.type.startsWith('video/');
+    const isVideo = isVideoFile(file);
     const meta = parseFilenameMeta(file);
 
     if (meta.dateStr) $('dateInput').value = meta.dateStr;
@@ -1241,13 +1273,34 @@
 
     if (isVideo) {
       $('attachMemo').value = '블랙박스 영상 1건';
-      renderAutoSummary(['• 영상 길이와 핵심 장면(3장)을 자동으로 분석·캡처하고 있어요...'], '');
+      const plateTxt = $('plateInput').value.trim();
+      const head = plateTxt ? `차량번호 ${plateTxt} 차량의 ` : '해당 차량의 ';
+      if (!$('detailInput').value.trim()) {
+        $('detailInput').value = `블랙박스 영상 확인 결과, ${head}${selectedViolation.label} 장면이 촬영되어 신고합니다.`;
+      }
+      renderAutoSummary([
+        `• 일시: ${meta.dateStr || '-'} ${meta.timeStr || ''} (${meta.dtSource || '기본값'})`,
+        '• 핵심 장면: 영상에서 3장을 자동 캡처하는 중...'
+      ], '');
+      updatePreview();
+
       const vEl = $('videoEl');
-      const runCapture = () => autoCaptureKeyFrames(vEl, token, meta, file);
+      let started = false;
+      const runCapture = () => {
+        if (started || token !== autoRunToken) return;
+        started = true;
+        autoCaptureKeyFrames(vEl, token, meta, file);
+      };
       if (vEl.readyState >= 1 && vEl.duration > 0) {
         runCapture();
       } else {
         vEl.addEventListener('loadedmetadata', runCapture, { once: true });
+        vEl.addEventListener('loadeddata', runCapture, { once: true });
+        vEl.addEventListener('error', () => {
+          if (token !== autoRunToken) return;
+          runCapture();
+        }, { once: true });
+        setTimeout(runCapture, 4000);
       }
     } else {
       $('attachMemo').value = '사진 2매 이상 (위반 장면·번호판)';
@@ -1275,14 +1328,14 @@
     capturedShots = [];
     renderShots();
 
-    const isVideo = file.type.startsWith('video/');
+    const isVideo = isVideoFile(file);
     const limitMb = isVideo ? 130 : 30;
     const sizeMb = file.size / (1024 * 1024);
     const over = sizeMb > limitMb;
 
     $('dropZone').style.display = 'none';
     $('mediaBox').classList.add('show');
-    $('fileName').textContent = file.name;
+    $('fileName').textContent = file.name || '(파일명 없음)';
     $('fileSize').textContent = `${formatBytes(file.size)} / 한도 ${limitMb}MB`;
     $('sizeBadge').textContent = over ? `용량 초과 (${limitMb}MB 이하 필요)` : `첨부 가능 · ${formatBytes(file.size)}`;
     $('sizeBadge').className = 'badge ' + (over ? 'red' : 'green');
